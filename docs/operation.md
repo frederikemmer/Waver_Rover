@@ -121,7 +121,7 @@ body angle. The legend below the image identifies each overlay. The vertical
 **Suchstart** slider at the image edge moves the search-region boundary and its
 matching horizontal image marker.
 
-The initial profile detects white with H 0–179, S 0–85, and V 150–255. Other
+The initial profile detects white with H 0–179, S 0–85, and V 178–255. Other
 presets cover black, yellow, red, green, and blue. To sample a color, choose
 **Farbe im Livebild auswählen**, then tap the desired point in the camera image.
 The page uses the median RGB color from a 5×5 pixel sample, converts it to
@@ -132,7 +132,7 @@ beside the heading. Hue may wrap through 179 to 0. Each larger endpoint marker
 is filled with its current HSV color as it moves. The OpenCV ranges are noted
 once beside the expandable
 fine-tuning heading. Also tune the lower-image region (0–100%), minimum
-component area (0.05–5%), steering gain (0.2–2.5), and speed (0–100%). At
+component area (0.05–5%), steering gain (0.2–5.0, default 2.5), and speed (0–100%). At
 100%, only the last image row is analyzed.
 
 The color preview always shows the configured HSV minimum and maximum colors
@@ -238,6 +238,16 @@ controlling the ESP32. The installer now enables the Pi 5 `uart0-pi5` overlay
 and selects `/dev/ttyAMA0`; a reboot is needed once when the overlay is added.
 The USB camera is `/dev/video0` and advertises MJPEG modes including 640×480
 and 1920×1080.
+For a Raspberry Pi CSI camera, set `WAVER_CAMERA_DEVICE=rpicam` in
+`/etc/default/wave-rover-control` and restart the service. This mode uses
+`rpicam-vid` to capture MJPEG frames.
+The IMX219 capture uses the full 3280 × 2464 sensor mode and delivers
+2592 × 1944 frames to vision processing. The preview presets resize the same
+4:3 image. Set `WAVER_CAMERA_TUNING_FILE` to a libcamera tuning file to apply
+lens-specific color calibration to capture and preview. The wide-angle IMX219
+on arno-pi uses `/etc/wave-rover-imx219-wide.json`, calibrated for that lens
+under the available indoor lighting.
+
 
 The current SSH host key is stored only in the developer's ignored .local
 directory. Do not copy that host-specific file to another rover.
@@ -341,3 +351,47 @@ Für eine konkrete Diagnose nach einem Stopp den Status unter
 Automatik kommen auch Motor-Watchdog, UART-Verbindung oder zu geringe
 Motorleistung als Ursache infrage. Ohne aktuellen Gerätestatus ist damit noch
 nicht bewiesen, welche Bedingung einen beobachteten Stopp ausgelöst hat.
+
+### Farbige Bodenschilder
+
+Aktiviere **Auf farbige Bodenschilder reagieren** in den Einstellungen zur
+Linienfolge. Wähle im Abschnitt **Verkehrsschilder** die Aktion für Rot, Gelb,
+Grün und Blau. Die folgenden Reaktionen sind voreingestellt. Lege kompakte, kräftig gefärbte Markierungen neben die Linie, sodass
+sie in der unteren Hälfte des Kamerabilds erscheinen. Bei Rot hält der Rover zwei
+Sekunden an und fährt bei gültiger Linienerkennung im vorherigen Tempo weiter.
+Ein rotes Schild löst erst nach mindestens einer halben Sekunde ohne Roterkennung
+erneut aus. Bei Gelb fährt der Rover mit halbem Tempo, bis Grün erkannt wird.
+Grün stellt das eingestellte Tempo wieder her. Beim Start der Linienfolge wird
+das eingestellte Tempo verwendet.
+
+### SLAM
+
+Öffne `/slam` und wähle Spurfarbe, Spurtreue, Streckentyp und Maximalgeschwindigkeit.
+Die Kartierung beginnt beim Start und läuft während der Fahrt. Für einen Test
+der Erkennung im Stand kann die Maximalgeschwindigkeit auf 0 % gesetzt werden.
+
+Die Karte zeigt geschätzte Positionen in relativen Einheiten. Die Weitwinkelkamera
+nimmt Farbinformation und Positionsmerkmale aus dem einstellbaren Suchbereich.
+Standardmäßig beginnt er bei 30 % der Bildhöhe von oben. Für die geometrische
+Projektion nutzt SLAM den geschätzten Bodenbereich. Sichtbare Spurpunkte werden
+mit den vorher kartierten Punkten abgeglichen. Der Rover passt die Geschwindigkeit
+an die erkennbare Strecke und die geplante Lenkung an. Die eingestellte
+Maximalgeschwindigkeit ist eine Obergrenze für beide Motorbefehle.
+
+Bei einer einfachen Strecke hält der Rover an, sobald er keine befahrbare
+Fortsetzung mehr sieht. Auch bei Sicht- oder Positionsverlust hält er an und
+muss neu gestartet werden. Im Rundkurs versucht er zusätzlich, einen
+Wiederbesuch des Startbereichs anhand visueller Merkmale zu bestätigen und die
+Position zu korrigieren. Die Karte verbleibt bis zum nächsten SLAM-Start im
+Arbeitsspeicher. Projektion, Wiedererkennung und die zulässige Abkürzung
+hängen von Kameramontage, Bodentextur und Strecke ab.
+
+Bei einer weißen Spur schätzt SLAM den lokalen Maßstab anhand des 5 cm breiten
+Klebebands. Die Lenkung berücksichtigt die 7 cm zwischen Kamera und
+Fahrwerksmitte sowie die 12 cm Spurweite für den Übergang zur Drehung auf der
+Stelle. Der Maßstab ist lokal geschätzt und hängt von der Bodenprojektion ab.
+
+Im Abschnitt **Konfiguration · JSON** lassen sich die aktuellen SLAM-Einstellungen
+herunterladen und im Stand wieder laden. Die JSON-Datei enthält das Format
+`wave-rover-slam`, die Dateiversion `1` und die Einstellungen. Der Import füllt
+die Bedienelemente und startet keine Fahrt.

@@ -1,4 +1,4 @@
-"""Shared MJPEG stream sourced from the rover's UVC camera via FFmpeg."""
+"""Shared MJPEG capture for the rover camera."""
 
 from __future__ import annotations
 
@@ -19,6 +19,12 @@ CAMERA_PRESETS = {
     "5mp": (2592, 1944, "5 MP · maximum"),
 }
 
+CSI_PREVIEW_PRESETS = {
+    name: (width, width * 3 // 4, label)
+    for name, (width, _height, label) in CAMERA_PRESETS.items()
+}
+CSI_CAPTURE_SIZE = (2592, 1944)
+
 
 class CameraStream:
     def __init__(
@@ -29,8 +35,11 @@ class CameraStream:
         fps: int,
     ) -> None:
         self.device = device.strip()
+        self._presets = CSI_PREVIEW_PRESETS if self.device == "rpicam" else CAMERA_PRESETS
         self.width = max(160, min(2592, int(width)))
         self.height = max(120, min(1944, int(height)))
+        if self.device == "rpicam":
+            self.height = self.width * 3 // 4
         self.fps = max(1, min(30, int(fps)))
         self._enabled = bool(self.device and self.device.lower() != "none")
         self._condition = threading.Condition()
@@ -43,6 +52,8 @@ class CameraStream:
         self._latest_frame: bytes | None = None
         self._last_frame_at = 0.0
         self._revision = 0
+        self._preview_lock = threading.Lock()
+        self._preview_cache: tuple[int, int, bytes] | None = None
 
     def start(self) -> None:
         if not self._enabled:
@@ -65,7 +76,7 @@ class CameraStream:
             preset = next(
                 (
                     name
-                    for name, (width, height, _label) in CAMERA_PRESETS.items()
+                    for name, (width, height, _label) in self._presets.items()
                     if (width, height) == (self.width, self.height)
                 ),
                 None,
@@ -82,14 +93,16 @@ class CameraStream:
             }
 
     def set_preset(self, preset: str) -> dict[str, Any]:
-        if not isinstance(preset, str) or preset not in CAMERA_PRESETS:
+        if not isinstance(preset, str) or preset not in self._presets:
             raise ValueError("Choose one of the available camera presets.")
-        width, height, _label = CAMERA_PRESETS[preset]
+        width, height, _label = self._presets[preset]
         process: subprocess.Popen[bytes] | None
         with self._condition:
             if (width, height) != (self.width, self.height):
                 self.width = width
                 self.height = height
+                if self.device == "rpicam":
+                    return self.status()
                 self._revision += 1
                 self._last_frame_at = 0.0
                 self._latest_frame = None
@@ -126,6 +139,38 @@ class CameraStream:
                 return None
             return self._sequence, self._latest_frame
 
+    def wait_for_preview_frame(self, previous_sequence: int) -> tuple[int, bytes] | None:
+        item = self.wait_for_frame(previous_sequence)
+        if item is None or self.device != "rpicam":
+            return item
+        with self._preview_lock:
+            with self._condition:
+                sequence = self._sequence
+                frame = self._latest_frame
+                width, height = self.width, self.height
+            if frame is None:
+                return None
+            if (width, height) == CSI_CAPTURE_SIZE:
+                return sequence, frame
+            cached = self._preview_cache
+            if cached is not None and cached[:2] == (sequence, width):
+                return sequence, cached[2]
+
+            from .line_follower import cv2, np
+
+            if cv2 is None:
+                return sequence, frame
+            image = cv2.imdecode(np.frombuffer(frame, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if image is None:
+                return None
+            resized = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
+            encoded, data = cv2.imencode(".jpg", resized, [cv2.IMWRITE_JPEG_QUALITY, 78])
+            if not encoded:
+                return None
+            jpeg = data.tobytes()
+            self._preview_cache = (sequence, width, jpeg)
+            return sequence, jpeg
+
     def close(self) -> None:
         self._stopping.set()
         with self._condition:
@@ -147,9 +192,11 @@ class CameraStream:
             self._process = None
 
     def _capture_loop(self) -> None:
-        ffmpeg = shutil.which("ffmpeg")
-        if ffmpeg is None:
-            self._set_error("FFmpeg is not installed.")
+        use_csi = self.device == "rpicam"
+        capture_name = "rpicam-vid" if use_csi else "FFmpeg"
+        executable = shutil.which(capture_name.lower())
+        if executable is None:
+            self._set_error(f"{capture_name} is not installed.")
             return
 
         while not self._stopping.is_set():
@@ -157,31 +204,43 @@ class CameraStream:
                 revision = self._revision
                 width = self.width
                 height = self.height
-            command = [
-                ffmpeg,
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-nostdin",
-                "-f",
-                "v4l2",
-                "-input_format",
-                "mjpeg",
-                "-framerate",
-                str(self.fps),
-                "-video_size",
-                f"{width}x{height}",
-                "-i",
-                self.device,
-                "-an",
-                "-c:v",
-                "copy",
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "copy",
-                "pipe:1",
-            ]
+            if use_csi:
+                width, height = CSI_CAPTURE_SIZE
+                command = [
+                    executable, "--nopreview", "--timeout", "0", "--codec", "mjpeg",
+                    "--width", str(width), "--height", str(height),
+                    "--mode", "3280:2464:10:P",
+                    "--framerate", str(self.fps), "--output", "-",
+                ]
+                tuning_file = os.environ.get("WAVER_CAMERA_TUNING_FILE")
+                if tuning_file:
+                    command.extend(["--tuning-file", tuning_file])
+            else:
+                command = [
+                    executable,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-nostdin",
+                    "-f",
+                    "v4l2",
+                    "-input_format",
+                    "mjpeg",
+                    "-framerate",
+                    str(self.fps),
+                    "-video_size",
+                    f"{width}x{height}",
+                    "-i",
+                    self.device,
+                    "-an",
+                    "-c:v",
+                    "copy",
+                    "-f",
+                    "image2pipe",
+                    "-vcodec",
+                    "copy",
+                    "pipe:1",
+                ]
             process: subprocess.Popen[bytes] | None = None
             try:
                 process = subprocess.Popen(
@@ -215,7 +274,7 @@ class CameraStream:
                     outdated = revision != self._revision
                 if not self._stopping.is_set() and not outdated:
                     self._set_error(
-                        "Camera stream ended (FFmpeg exit %d)." % return_code
+                        f"Camera stream ended ({capture_name} exit {return_code})."
                     )
             except FileNotFoundError:
                 with self._condition:
@@ -231,7 +290,7 @@ class CameraStream:
                 with self._condition:
                     outdated = revision != self._revision
                 if not outdated:
-                    self._set_error("FFmpeg did not close cleanly.")
+                    self._set_error(f"{capture_name} did not close cleanly.")
             except Exception as exc:
                 with self._condition:
                     outdated = revision != self._revision

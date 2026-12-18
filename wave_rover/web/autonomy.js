@@ -17,7 +17,11 @@ const betweenStrategyField = document.getElementById("between-strategy-field");
 const betweenStrategy = document.getElementById("between-strategy");
 const lineSpeed = document.getElementById("line-speed");
 const lineSpeedNumber = document.getElementById("line-speed-number");
+const lineRoiCurve = document.getElementById("line-roi-curve");
 const lineRoiTop = document.getElementById("line-roi-top");
+const trafficSignsEnabled = document.getElementById("traffic-signs-enabled");
+const trafficActions = [...document.querySelectorAll("[data-traffic-color]")];
+const curveBoost = document.getElementById("curve-boost");
 const lineGain = document.getElementById("line-gain");
 const lineMinArea = document.getElementById("line-min-area");
 const lineStart = document.getElementById("line-start");
@@ -40,6 +44,7 @@ const workspaceSplitter = document.querySelector(".workspace-splitter");
 const batteryReadout = document.getElementById("battery-readout");
 const batteryPercent = document.getElementById("battery-percent");
 const batteryVoltage = document.getElementById("battery-voltage");
+const cameraRoiBoundary = document.getElementById("line-roi-boundary");
 const cameraRoiOverlay = document.getElementById("line-roi-overlay");
 const cameraRoiTrackMarker = document.getElementById("line-roi-track-marker");
 const cameraRoiThumbMarker = document.getElementById("line-roi-thumb-marker");
@@ -51,7 +56,7 @@ const lineGuidanceArrow = document.getElementById("line-guidance-arrow");
 const lineSteeringReadout = document.getElementById("line-steering-readout");
 
 const HSV_PRESETS = {
-  white: { h_min: 0, h_max: 179, s_min: 0, s_max: 85, v_min: 150, v_max: 255 },
+  white: { h_min: 0, h_max: 179, s_min: 0, s_max: 85, v_min: 178, v_max: 255 },
   black: { h_min: 0, h_max: 179, s_min: 0, s_max: 255, v_min: 0, v_max: 75 },
   yellow: { h_min: 17, h_max: 38, s_min: 80, s_max: 255, v_min: 80, v_max: 255 },
   red: { h_min: 170, h_max: 10, s_min: 90, s_max: 255, v_min: 55, v_max: 255 },
@@ -65,7 +70,7 @@ const hsvRanges = {
   v: { min: document.getElementById("v-min"), max: document.getElementById("v-max"), limit: 255 }
 };
 const hsvKeys = ["h_min", "h_max", "s_min", "s_max", "v_min", "v_max"];
-const adjustableInputs = [lineColor, lineMode, betweenStrategy, lineSpeed, lineSpeedNumber, lineRoiTop, lineGain, lineMinArea,
+const adjustableInputs = [trafficSignsEnabled, ...trafficActions, lineColor, lineMode, betweenStrategy, lineSpeed, lineSpeedNumber, lineRoiTop, lineRoiCurve, lineGain, curveBoost, lineMinArea,
   colorPickButton, ...Object.values(hsvRanges).flatMap((range) => [range.min, range.max])].filter(Boolean);
 let dirty = false;
 let active = false;
@@ -121,10 +126,16 @@ function showSliderValues() {
   updateRoiThumbPosition();
   document.getElementById("line-roi-value").textContent = `${lineRoiTop.value} %`;
   lineRoiTop.setAttribute("aria-valuetext", `Erkennung ab ${lineRoiTop.value} Prozent der Bildhöhe`);
+  document.getElementById("curve-boost-value").textContent = `${curveBoost.value} %`;
   document.getElementById("line-gain-value").textContent = Number(lineGain.value).toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   document.getElementById("line-area-value").textContent = `${Number(lineMinArea.value).toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} %`;
-  cameraRoiOverlay.setAttribute("y", lineRoiTop.value);
-  cameraRoiOverlay.setAttribute("height", String(100 - Number(lineRoiTop.value)));
+  document.getElementById("line-roi-curve-value").textContent = `${lineRoiCurve.value} %`;
+  const top = Number(lineRoiTop.value);
+  const bend = Math.min(Number(lineRoiCurve.value), 100 - top);
+  const edge = top + bend;
+  const control = top - bend;
+  cameraRoiOverlay.setAttribute("d", `M 0 0 H 100 V ${edge} Q 50 ${control} 0 ${edge} Z`);
+  cameraRoiBoundary.setAttribute("d", `M 0 ${edge} Q 50 ${control} 100 ${edge}`);
 }
 
 function updateRoiThumbPosition() {
@@ -222,8 +233,14 @@ function readSettings() {
     v_min: Number(hsvRanges.v.min.value),
     v_max: Number(hsvRanges.v.max.value),
     roi_top_percent: Number(lineRoiTop.value),
+    roi_curve_percent: Number(lineRoiCurve.value),
     speed_percent: Number(lineSpeed.value),
     steering_gain: Number(lineGain.value),
+    curve_boost_percent: Number(curveBoost.value),
+    traffic_signs_enabled: trafficSignsEnabled.checked,
+    ...Object.fromEntries(trafficActions.map(select => [
+      `traffic_${select.dataset.trafficColor}_action`, select.value
+    ])),
     min_area_percent: Number(lineMinArea.value)
   };
 }
@@ -238,10 +255,17 @@ function loadSettings(config) {
     if (Number.isFinite(Number(config[id]))) input.value = String(config[id]);
   }
   lineRoiTop.value = String(config.roi_top_percent ?? 58);
+  lineRoiCurve.value = String(config.roi_curve_percent ?? 6);
   lineSpeed.value = String(config.speed_percent ?? 15);
   lineSpeedNumber.value = lineSpeed.value;
-  lineGain.value = String(config.steering_gain ?? 1.0);
-  lineMinArea.value = String(config.min_area_percent ?? 0.15);
+  lineGain.value = String(config.steering_gain ?? 2.5);
+  trafficSignsEnabled.checked = config.traffic_signs_enabled ?? false;
+  for (const select of trafficActions) {
+    select.value = config[`traffic_${select.dataset.trafficColor}_action`]
+      ?? [...select.options].find(option => option.defaultSelected).value;
+  }
+  curveBoost.value = String(config.curve_boost_percent ?? 20);
+  lineMinArea.value = String(config.min_area_percent ?? 0.10);
   if (configSaveTimer !== null) window.clearTimeout(configSaveTimer);
   configSaveTimer = null;
   updateBetweenStrategyVisibility();
@@ -345,10 +369,17 @@ function renderAutonomy(autonomy) {
     : "";
   const stoppedByFault = !active && ["line_lost", "camera_lost", "error"].includes(autonomy.state);
   setStatus(lineStatePill, tone, (stoppedByFault || autonomy.state === "line_recovering") ? _label : `${modeLabel} · ${positionLabel}${angleLabel}`);
-  lineStatePill.title = message;
+  const signLabels = { red: "Rot", yellow: "Gelb", green: "Grün", blue: "Blau" };
+  const trafficFactor = autonomy.traffic_speed_factor ?? 1;
+  const trafficMessage = trafficFactor === 0 ? "Bodenschild · Stopp"
+    : trafficFactor < 1 ? "Bodenschild · Halbes Tempo"
+    : signLabels[detection.traffic_sign] && hasFreshFrame
+      ? `Bodenschild erkannt · ${signLabels[detection.traffic_sign]}` : "";
+  const displayMessage = [message, trafficMessage].filter(Boolean).join(" ");
+  lineStatePill.title = displayMessage;
   lineStateMessage.textContent = dirty
     ? configSaveError || "Änderung wird automatisch übernommen …"
-    : message;
+    : displayMessage;
   if (hasPosition) {
     const position = Number(detection.target_x_percent);
     cameraTargetOverlay.setAttribute("cx", String(position));
@@ -387,15 +418,17 @@ function renderAutonomy(autonomy) {
   }
 
   const speed = Math.max(0, Math.min(100, Number(autonomy.config?.speed_percent ?? 0))) / 100;
-  const gain = Math.max(0, Number(autonomy.config?.steering_gain ?? 1));
+  const gain = Math.max(0, Number(autonomy.config?.steering_gain ?? 2.5));
   const steeringError = Number(detection.steering_error);
   const hasSteering = detection.line_detected && hasFreshFrame
     && detection.steering_error !== null && Number.isFinite(steeringError);
-  if (hasSteering && speed > 0) {
-    const requestedCorrection = steeringError * gain * speed;
-    const leftSpeed = Math.max(0, Math.min(1, speed - requestedCorrection));
-    const rightSpeed = Math.max(0, Math.min(1, speed + requestedCorrection));
-    const maxDifferential = Math.min(2 * speed, 1);
+  if (hasSteering && speed > 0 && trafficFactor > 0) {
+    const curveSpeed = steeringError === 0 ? speed
+      : speed * (1 + Number(autonomy.config?.curve_boost_percent ?? 20) / 100);
+    const requestedCorrection = steeringError * gain * curveSpeed;
+    const leftSpeed = Math.max(0, Math.min(1, curveSpeed - requestedCorrection));
+    const rightSpeed = Math.max(0, Math.min(1, curveSpeed + requestedCorrection));
+    const maxDifferential = Math.min(2 * curveSpeed, 1);
     const turnStrength = Math.max(-1, Math.min(1, (rightSpeed - leftSpeed) / maxDifferential));
     const direction = turnStrength > 0.035 ? "Links" : turnStrength < -0.035 ? "Rechts" : "Geradeaus";
     const strength = Math.round(Math.abs(turnStrength) * 100);
@@ -530,16 +563,26 @@ function parseImportedConfig(value) {
   const stringChoices = {
     color_preset: ["white", "black", "yellow", "red", "green", "blue", "custom"],
     line_mode: ["area", "single", "between"],
-    between_strategy: ["midpoint", "stay_between"]
+    between_strategy: ["midpoint", "stay_between"],
+    ...Object.fromEntries(trafficActions.map(select => [
+      `traffic_${select.dataset.trafficColor}_action`, [...select.options].map(option => option.value)
+    ]))
   };
   const numberLimits = {
     h_min: [0, 179, true], h_max: [0, 179, true],
     s_min: [0, 255, true], s_max: [0, 255, true],
     v_min: [0, 255, true], v_max: [0, 255, true],
-    roi_top_percent: [0, 100, true], speed_percent: [0, 100, true],
-    steering_gain: [0.2, 2.5, false], min_area_percent: [0.05, 5, false]
+    roi_top_percent: [0, 100, true], roi_curve_percent: [0, 50, true], speed_percent: [0, 100, true],
+    curve_boost_percent: [0, 100, true],
+    steering_gain: [0.2, 5.0, false], min_area_percent: [0.05, 5, false]
   };
   const normalized = {};
+  if (Object.prototype.hasOwnProperty.call(source, "traffic_signs_enabled")) {
+    if (typeof source.traffic_signs_enabled !== "boolean") {
+      throw new Error("Ungültiger Wert für traffic_signs_enabled.");
+    }
+    normalized.traffic_signs_enabled = source.traffic_signs_enabled;
+  }
   for (const [key, choices] of Object.entries(stringChoices)) {
     if (!Object.prototype.hasOwnProperty.call(source, key)) continue;
     if (!choices.includes(source[key])) throw new Error(`Ungültiger Wert für ${key}.`);
@@ -818,6 +861,9 @@ lineMode.addEventListener("change", () => {
 });
 betweenStrategy.addEventListener("change", setDirty);
 lineRoiTop.addEventListener("input", setDirty);
+lineRoiCurve.addEventListener("input", setDirty);
+for (const input of [trafficSignsEnabled, ...trafficActions]) input.addEventListener("change", setDirty);
+curveBoost.addEventListener("input", setDirty);
 lineGain.addEventListener("input", setDirty);
 lineMinArea.addEventListener("input", setDirty);
 for (const [key, range] of Object.entries(hsvRanges)) {

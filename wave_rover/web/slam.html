@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WAVE ROVER · SLAM</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/slam.js" defer></script>
+</head>
+<body>
+  <main class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">W</span><strong>WAVE ROVER</strong>
+      </a>
+      <nav class="mode-nav" aria-label="Fahrmodus">
+        <a class="mode-link" href="/">Manuell</a>
+        <a class="mode-link" href="/autonomy">Autonom</a>
+        <a class="mode-link" href="/slam" aria-current="page">SLAM</a>
+      </nav>
+    </header>
+    <section class="workspace autonomy-workspace" aria-label="SLAM">
+      <div class="autonomy-vision-column">
+        <section class="panel camera-card">
+          <div class="panel-heading"><h1>Streckenkarte</h1></div>
+          <canvas id="slam-map" width="640" height="480" aria-label="Geschätzte Spur und geplante Fahrlinie"></canvas>
+          <p>Grau: kartierte Spur · Türkis: geplante Fahrlinie</p>
+        </section>
+        <section class="panel camera-card">
+          <div class="panel-heading"><h2>Livebild</h2></div>
+          <div class="slam-camera-viewport">
+            <img class="slam-camera" src="/api/v1/camera.mjpg" alt="Kamerabild des Rovers">
+            <svg class="slam-roi-overlay" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+              <path id="slam-roi-shade" d="M 0 0 H 100 V 36 Q 50 24 0 36 Z"></path>
+              <path id="slam-roi-line" d="M 0 36 Q 50 24 100 36" vector-effect="non-scaling-stroke"></path>
+            </svg>
+          </div>
+        </section>
+      </div>
+      <section class="panel control-card">
+        <div class="panel-heading"><h2>SLAM · Experimentell</h2></div>
+        <div class="autonomy-control-content">
+          <form id="slam-form">
+            <label class="field-label">Spurfarbe
+              <select name="color">
+                <option value="white">Weiß</option><option value="black">Schwarz</option>
+                <option value="yellow">Gelb</option><option value="red">Rot</option>
+                <option value="green">Grün</option><option value="blue">Blau</option>
+              </select>
+            </label>
+            <label class="field-label">Spurtreue
+              <select name="strategy">
+                <option value="center">Mittig</option><option value="edge">Angrenzend</option>
+                <option value="shortcut">Abkürzend</option>
+              </select>
+            </label>
+            <label class="field-label">Streckentyp
+              <select name="course">
+                <option value="open">Einfache Strecke</option><option value="loop">Rundkurs</option>
+              </select>
+            </label>
+            <label class="range-setting">
+              <span><span>Maximalgeschwindigkeit</span><strong id="slam-speed">15 %</strong></span>
+              <input name="max_speed_percent" type="range" min="0" max="100" value="15">
+            </label>
+            <div class="slam-roi-controls">
+              <label class="range-setting">
+                <span><span>Suchstart</span><strong id="slam-roi-value">30 %</strong></span>
+                <input name="roi_top_percent" type="range" min="0" max="100" step="1" value="30">
+              </label>
+              <label class="range-setting">
+                <span><span>Krümmung</span><strong id="slam-roi-curve-value">6 %</strong></span>
+                <input name="roi_curve_percent" type="range" min="0" max="50" step="1" value="6">
+              </label>
+            </div>
+            <details class="advanced-settings">
+              <summary><span>Konfiguration · JSON</span></summary>
+              <div class="config-transfer-actions">
+                <button id="slam-config-download" class="secondary-button" type="button">JSON herunterladen</button>
+                <button id="slam-config-upload" class="secondary-button" type="button">JSON-Datei laden</button>
+                <input id="slam-config-file" class="sr-only" type="file" accept=".json,application/json" aria-label="SLAM-Konfiguration hochladen">
+              </div>
+              <p id="slam-config-message" class="config-transfer-message" role="status"></p>
+            </details>
+            <div class="autonomy-actions">
+              <button id="slam-start" class="secondary-button" type="submit" disabled>SLAM starten</button>
+              <button id="slam-stop" class="secondary-button" type="button" disabled>Stopp</button>
+            </div>
+          </form>
+          <p id="slam-status" role="status">Verbindung wird aufgebaut …</p>
+        </div>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

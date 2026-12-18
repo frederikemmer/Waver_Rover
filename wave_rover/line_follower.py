@@ -25,7 +25,7 @@ else:
 
 
 COLOR_PRESETS: dict[str, dict[str, int]] = {
-    "white": {"h_min": 0, "h_max": 179, "s_min": 0, "s_max": 85, "v_min": 150, "v_max": 255},
+    "white": {"h_min": 0, "h_max": 179, "s_min": 0, "s_max": 85, "v_min": 178, "v_max": 255},
     "black": {"h_min": 0, "h_max": 179, "s_min": 0, "s_max": 255, "v_min": 0, "v_max": 75},
     "yellow": {"h_min": 17, "h_max": 38, "s_min": 80, "s_max": 255, "v_min": 80, "v_max": 255},
     "red": {"h_min": 170, "h_max": 10, "s_min": 90, "s_max": 255, "v_min": 55, "v_max": 255},
@@ -33,16 +33,29 @@ COLOR_PRESETS: dict[str, dict[str, int]] = {
     "blue": {"h_min": 90, "h_max": 135, "s_min": 60, "s_max": 255, "v_min": 45, "v_max": 255},
 }
 
+TRAFFIC_ACTIONS = {"red": "stop", "yellow": "slow", "green": "resume", "blue": "ignore"}
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "line_mode": "single",
     "between_strategy": "midpoint",
     "color_preset": "white",
     **COLOR_PRESETS["white"],
     "roi_top_percent": 58,
+    "roi_curve_percent": 6,
     "speed_percent": 15,
-    "steering_gain": 1.0,
-    "min_area_percent": 0.15,
+    "steering_gain": 2.5,
+    "curve_boost_percent": 20,
+    "traffic_signs_enabled": False,
+    **{f"traffic_{color}_action": action for color, action in TRAFFIC_ACTIONS.items()},
+    "min_area_percent": 0.10,
 }
+
+
+def roi_boundary(width: int, height: int, top: int, curve: int):
+    """Return the curved upper boundary in image coordinates."""
+    bend = min(curve, 100 - top)
+    horizontal = np.linspace(-1, 1, width) if width > 1 else np.zeros(1)
+    return (top + bend * horizontal**2) * (height / 100)
 
 
 class VisionUnavailableError(RuntimeError):
@@ -69,6 +82,9 @@ class LineFollower:
         self._stopping = threading.Event()
         self._thread: threading.Thread | None = None
         self._active = False
+        self._sign_stop_until = 0.0
+        self._stop_sign_absent_since: float | None = float("-inf")
+        self._traffic_factor = 1.0
         self._line_loss_started_at: float | None = None
         self._last_steering_error: float | None = None
         self._state = "waiting_camera" if cv2 is not None else "vision_unavailable"
@@ -78,6 +94,7 @@ class LineFollower:
         self._processed_revision = -1
         self._detection: dict[str, Any] = {
             "line_detected": False,
+            "traffic_sign": None,
             "rejection_reason": None,
             "line_count": 0,
             "target_x_percent": None,
@@ -168,7 +185,9 @@ class LineFollower:
             "v_min": (0, 255),
             "v_max": (0, 255),
             "roi_top_percent": (0, 100),
+            "roi_curve_percent": (0, 50),
             "speed_percent": (0, 100),
+            "curve_boost_percent": (0, 100),
         }
         for key, (minimum, maximum) in int_limits.items():
             raw = payload.get(key, config[key])
@@ -186,9 +205,20 @@ class LineFollower:
         if isinstance(gain, bool) or not isinstance(gain, (int, float)):
             raise ValueError("steering_gain muss eine Zahl sein.")
         gain = float(gain)
-        if not math.isfinite(gain) or not 0.2 <= gain <= 2.5:
-            raise ValueError("steering_gain muss zwischen 0.2 und 2.5 liegen.")
+        if not math.isfinite(gain) or not 0.2 <= gain <= 5.0:
+            raise ValueError("steering_gain muss zwischen 0.2 und 5.0 liegen.")
         config["steering_gain"] = round(gain, 2)
+
+        traffic_signs_enabled = payload.get("traffic_signs_enabled", config["traffic_signs_enabled"])
+        if not isinstance(traffic_signs_enabled, bool):
+            raise ValueError("traffic_signs_enabled muss ein boolescher Wert sein.")
+        config["traffic_signs_enabled"] = traffic_signs_enabled
+        for color in TRAFFIC_ACTIONS:
+            key = f"traffic_{color}_action"
+            action = payload.get(key, config[key])
+            if action not in ("stop", "slow", "resume", "ignore"):
+                raise ValueError(f"Ungültige Aktion für {key}.")
+            config[key] = action
 
         area = payload.get("min_area_percent", config["min_area_percent"])
         if isinstance(area, bool) or not isinstance(area, (int, float)):
@@ -230,6 +260,9 @@ class LineFollower:
 
         self.drive.stop()
         with self._lock:
+            self._sign_stop_until = 0.0
+            self._stop_sign_absent_since = float("-inf")
+            self._traffic_factor = 1.0
             self._active = True
             self._line_loss_started_at = None
             self._last_steering_error = detection.get("steering_error")
@@ -265,12 +298,17 @@ class LineFollower:
             config = dict(self._config)
             active = self._active
             error = self._error
+            traffic_speed_factor = (
+                (0.0 if time.monotonic() < self._sign_stop_until else self._traffic_factor)
+                if active else 1.0
+            )
         detection["frame_age_ms"] = round(frame_age * 1000) if frame_age is not None else None
         return {
             "available": self.available,
             "active": active,
             "state": state,
             "config": config,
+            "traffic_speed_factor": traffic_speed_factor,
             "detection": detection,
             "error": error,
         }
@@ -351,6 +389,23 @@ class LineFollower:
             self._detection = detection
             if self._expire_line_loss(now):
                 return True
+            if self._active and config["traffic_signs_enabled"]:
+                sign = detection.get("traffic_sign")
+                action = config.get(f"traffic_{sign}_action")
+                if action == "stop":
+                    if (self._stop_sign_absent_since is not None
+                            and now - self._stop_sign_absent_since >= 0.5
+                            and now >= self._sign_stop_until):
+                        self._sign_stop_until = now + 2.0
+                        self.drive.stop()
+                    self._stop_sign_absent_since = None
+                else:
+                    if self._stop_sign_absent_since is None:
+                        self._stop_sign_absent_since = now
+                    if action == "slow":
+                        self._traffic_factor = 0.5
+                    elif action == "resume":
+                        self._traffic_factor = 1.0
             if self._active and not detection["line_detected"]:
                 if self._line_loss_started_at is None:
                     self._line_loss_started_at = now
@@ -398,17 +453,50 @@ class LineFollower:
         with self._lock:
             if not self._active:
                 return
-            if steering_error is None or config["speed_percent"] <= 0:
+            if (steering_error is None or config["speed_percent"] <= 0
+                    or time.monotonic() < self._sign_stop_until):
                 self.drive.stop()
                 return
             base_speed = self.drive.max_speed * config["speed_percent"] / 100.0
+            if steering_error != 0:
+                base_speed *= 1 + config["curve_boost_percent"] / 100.0
             correction = steering_error * config["steering_gain"] * base_speed
-            left = max(0.0, min(self.drive.max_speed, base_speed - correction))
-            right = max(0.0, min(self.drive.max_speed, base_speed + correction))
+            left = max(0.0, min(self.drive.max_speed, base_speed - correction)) * self._traffic_factor
+            right = max(0.0, min(self.drive.max_speed, base_speed + correction)) * self._traffic_factor
             if valid_until is None:
                 self.drive.set_speeds(left, right)
             else:
                 self.drive.set_speeds(left, right, valid_until=valid_until)
+
+    def _detect_traffic_sign(self, frame: Any, kernel: Any, config: dict[str, Any]) -> str | None:
+        # Use the lower half independently of the configured line search area.
+        hsv = cv2.cvtColor(frame[frame.shape[0] // 2:], cv2.COLOR_BGR2HSV)
+        area = hsv.shape[0] * hsv.shape[1]
+        priority = ("stop", "slow", "resume", "ignore")
+        colors = sorted(TRAFFIC_ACTIONS, key=lambda color: priority.index(config[f"traffic_{color}_action"]))
+        for color in colors:
+            if config[f"traffic_{color}_action"] == "ignore":
+                continue
+            preset = COLOR_PRESETS[color]
+            hue_min, hue_max = preset["h_min"], preset["h_max"]
+            saturation, value = max(100, preset["s_min"]), max(65, preset["v_min"])
+            if color == "green":
+                hue_min, hue_max = 39, 89
+            if color == "red":
+                mask = cv2.inRange(hsv, (0, saturation, value), (hue_max, 255, 255))
+                mask |= cv2.inRange(hsv, (hue_min, saturation, value), (179, 255, 255))
+            else:
+                mask = cv2.inRange(hsv, (hue_min, saturation, value), (hue_max, 255, 255))
+            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            for contour in contours:
+                contour_area = cv2.contourArea(contour)
+                if not max(40, area * 0.006) <= contour_area <= area * 0.25:
+                    continue
+                short, long = sorted(cv2.minAreaRect(contour)[1])
+                if short > 0 and long <= 2.1 * short and contour_area >= 0.6 * short * long:
+                    return color
+        return None
 
     def _analyze(
         self, jpeg: bytes, config: dict[str, Any]
@@ -428,7 +516,9 @@ class LineFollower:
             )
             height, width = frame.shape[:2]
 
-        roi_y = min(height - 1, max(0, round(height * config["roi_top_percent"] / 100)))
+        boundary = roi_boundary(width, height, config["roi_top_percent"], config["roi_curve_percent"])
+        roi_y = min(height - 1, int(boundary.min()))
+        support = (np.arange(roi_y, height)[:, None] >= boundary).astype(np.uint8) * 255
         roi = frame[roi_y:, :]
         hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
         lower = (config["h_min"], config["s_min"], config["v_min"])
@@ -448,13 +538,15 @@ class LineFollower:
             )
             mask = cv2.bitwise_or(low_hue, high_hue)
         kernel = np.ones((3, 3), dtype=np.uint8)
+        mask &= support
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        mask &= support
 
         contours, _hierarchy = cv2.findContours(
             mask.copy(), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
         )
-        roi_area = max(1, mask.shape[0] * mask.shape[1])
+        roi_area = max(1, cv2.countNonZero(support))
         minimum_area = max(12.0, roi_area * config["min_area_percent"] / 100.0)
         maximum_area = roi_area * 0.55
         components: list[dict[str, Any]] = []
@@ -587,13 +679,16 @@ class LineFollower:
         detected_pixels[mask > 0] = (255, 220, 48)
         preview[roi_y:, :] = detected_pixels
         cv2.line(preview, (width // 2, 0), (width // 2, height - 1), (92, 92, 92), 1)
-        cv2.line(preview, (0, roi_y), (width - 1, roi_y), (255, 255, 48), 2)
+        boundary_points = np.column_stack((np.arange(width), np.rint(boundary))).astype(np.int32)
+        cv2.polylines(preview, [boundary_points], False, (255, 255, 48), 2)
         encoded, buffer = cv2.imencode(
             ".jpg", preview, [int(cv2.IMWRITE_JPEG_QUALITY), 72]
         )
         preview_jpeg = buffer.tobytes() if encoded else None
         detection = {
             "line_detected": detected,
+            "traffic_sign": self._detect_traffic_sign(frame, kernel, config)
+            if config["traffic_signs_enabled"] else None,
             "rejection_reason": rejection_reason,
             "line_count": len(selected),
             "target_x_percent": round(target_x / width * 100, 1) if target_x is not None else None,

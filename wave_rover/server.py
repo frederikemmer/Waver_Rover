@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from .camera import CameraStream
 from .drive import DriveController
+from .slam import SlamController
 from .line_follower import (
     AutonomyNotReadyError,
     LineFollower,
@@ -80,13 +81,17 @@ class RoverApplication:
             fps=_int_setting("WAVER_CAMERA_FPS", 15),
         )
         self.line_follower = LineFollower(self.camera, self.drive)
+        self.slam = SlamController(self.camera, self.drive)
+        self.motion_lock = threading.Lock()
 
     def start(self) -> None:
         self.drive.start()
         self.camera.start()
         self.line_follower.start()
+        self.slam.start()
 
     def close(self) -> None:
+        self.slam.close()
         self.line_follower.close()
         self.camera.close()
         self.drive.close()
@@ -94,7 +99,7 @@ class RoverApplication:
     def status(self) -> dict[str, Any]:
         return {
             "service": "online",
-            "mode": "autonomous" if self.line_follower.active else "manual",
+            "mode": "slam" if self.slam.active else "autonomous" if self.line_follower.active else "manual",
             "drive": self.drive.status(),
             "battery": self.drive.battery_status(),
             "camera": self.camera.status(),
@@ -112,6 +117,12 @@ def make_handler(app: RoverApplication) -> type[BaseHTTPRequestHandler]:
                 self._send_file("index.html")
             elif path in ("/autonomy", "/autonomy/"):
                 self._send_file("autonomy.html")
+            elif path in ("/slam", "/slam/"):
+                self._send_file("slam.html")
+            elif path == "/slam.js":
+                self._send_file("slam.js")
+            elif path == "/api/v1/slam":
+                self._send_json(200, app.slam.status())
             elif path == "/app.css":
                 self._send_file("app.css")
             elif path == "/app.js":
@@ -140,9 +151,38 @@ def make_handler(app: RoverApplication) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:
             path = urlsplit(self.path).path
             if path == "/api/v1/drive/stop":
-                app.line_follower.stop()
-                app.drive.stop()
+                self.close_connection = True
+                with app.motion_lock:
+                    app.slam.stop()
+                    app.line_follower.stop()
+                    app.drive.stop()
                 self._send_json(200, {"accepted": True, "drive": app.drive.status()})
+                return
+            if path == "/api/v1/slam/start":
+                payload = self._read_json_object()
+                if payload is None:
+                    return
+                try:
+                    with app.motion_lock:
+                        if app.line_follower.active:
+                            raise AutonomyNotReadyError("Zuerst die Linienfolge stoppen.")
+                        result = app.slam.arm(payload)
+                except VisionUnavailableError as exc:
+                    self._send_json(503, {"error": str(exc)})
+                    return
+                except AutonomyNotReadyError as exc:
+                    self._send_json(409, {"error": str(exc)})
+                    return
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(200, result)
+                return
+            if path == "/api/v1/slam/stop":
+                self.close_connection = True
+                with app.motion_lock:
+                    result = app.slam.stop()
+                self._send_json(200, result)
                 return
             if path == "/api/v1/autonomy/line/config":
                 payload = self._read_json_object()
@@ -160,7 +200,10 @@ def make_handler(app: RoverApplication) -> type[BaseHTTPRequestHandler]:
                 return
             if path == "/api/v1/autonomy/line/start":
                 try:
-                    result = app.line_follower.start_following()
+                    with app.motion_lock:
+                        if app.slam.active:
+                            raise AutonomyNotReadyError("Zuerst SLAM stoppen.")
+                        result = app.line_follower.start_following()
                 except VisionUnavailableError as exc:
                     self._send_json(503, {"error": str(exc)})
                     return
@@ -170,7 +213,8 @@ def make_handler(app: RoverApplication) -> type[BaseHTTPRequestHandler]:
                 self._send_json(200, {"accepted": True, "autonomy": result})
                 return
             if path == "/api/v1/autonomy/line/stop":
-                result = app.line_follower.stop()
+                with app.motion_lock:
+                    result = app.line_follower.stop()
                 self._send_json(200, {"accepted": True, "autonomy": result})
                 return
             if path == "/api/v1/camera/resolution":
@@ -196,8 +240,10 @@ def make_handler(app: RoverApplication) -> type[BaseHTTPRequestHandler]:
                 payload = json.loads(self.rfile.read(length))
                 left = self._wheel_value(payload, "left")
                 right = self._wheel_value(payload, "right")
-                app.line_follower.stop()
-                bounded = app.drive.set_speeds(left, right)
+                with app.motion_lock:
+                    app.slam.stop()
+                    app.line_follower.stop()
+                    bounded = app.drive.set_speeds(left, right)
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
                 self._send_json(400, {"error": str(exc)})
                 return
@@ -323,7 +369,7 @@ def make_handler(app: RoverApplication) -> type[BaseHTTPRequestHandler]:
             self.close_connection = True
             sequence = 0
             while True:
-                item = app.camera.wait_for_frame(sequence)
+                item = app.camera.wait_for_preview_frame(sequence)
                 if item is None:
                     if app.camera.stopping or app.camera.status()["state"] == "disabled":
                         return

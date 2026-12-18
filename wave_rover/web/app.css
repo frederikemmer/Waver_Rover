@@ -906,10 +906,17 @@ kbd {
 }
 
 #line-roi-overlay {
-  fill: rgba(105, 214, 232, 0.06);
-  stroke: rgba(105, 214, 232, 0.65);
-  stroke-dasharray: none;
-  stroke-width: 0.65;
+  fill: rgb(16 26 39 / 48%);
+}
+
+#line-roi-boundary {
+  fill: none;
+  stroke: #63deea;
+  stroke-width: 2;
+}
+
+.line-roi-curve-control {
+  margin: 0.75rem 1rem;
 }
 
 #line-center-overlay {
@@ -2116,4 +2123,52 @@ kbd {
   .control-heading #drive-status {
     margin-left: auto;
   }
+}
+
+.traffic-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 0.65rem;
+  margin-top: 0.65rem;
+}
+
+#slam-map, .slam-camera {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #101a27;
+}
+
+#slam-form {
+  display: grid;
+  gap: 1rem;
+}
+
+.slam-camera-viewport {
+  position: relative;
+  overflow: hidden;
+}
+
+.slam-roi-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+#slam-roi-shade {
+  fill: rgb(16 26 39 / 48%);
+}
+
+#slam-roi-line {
+  fill: none;
+  stroke: #63deea;
+  stroke-width: 2;
+}
+
+.slam-roi-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
 }

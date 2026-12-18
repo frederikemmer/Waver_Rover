@@ -230,7 +230,9 @@ range; saturation and value use 0–255. Set `h_min` greater than `h_max` to
 match hues that wrap through hue zero. The lower-frame analysis starts at
 `roi_top_percent` (0–100); at 100%, only the bottom image row is analyzed.
 `speed_percent` is 0–100, the steering gain is
-0.2–2.5, and the minimum contour area is 0.05–5% of the analyzed region.
+0.2–5.0 (default 2.5), and the minimum contour area is 0.05–5% of the analyzed region. The default minimum is 0.10%. A nonzero steering
+command adds `curve_boost_percent` (0–100, default 20) to the base speed
+proportionally, subject to the configured motor speed limit.
 
 Example: apply the white single-line profile with a 15% requested motor speed
 and analyze the lower 42% of the image:
@@ -265,12 +267,14 @@ portable wrapper has this shape:
     "h_max": 179,
     "s_min": 0,
     "s_max": 85,
-    "v_min": 150,
+    "v_min": 178,
     "v_max": 255,
     "roi_top_percent": 58,
     "speed_percent": 15,
-    "steering_gain": 1.0,
-    "min_area_percent": 0.15
+    "steering_gain": 2.5,
+    "curve_boost_percent": 20,
+    "traffic_signs_enabled": false,
+    "min_area_percent": 0.10
   }
 }
 ~~~
@@ -329,3 +333,19 @@ The service has no CORS policy for arbitrary web origins. Local Python clients
 can call the HTTP API directly. A browser client should be served from the
 Rover origin (`https://wave-rover.local`) or explicitly be configured with a
 separately reviewed CORS policy.
+
+## SLAM
+
+`GET /api/v1/slam` returns the current state, settings, estimated track points
+and planned local route. `POST /api/v1/slam/start` starts a fresh map from visible
+ground and accepts the following JSON settings:
+
+```json
+{"color":"white","strategy":"center","course":"open","max_speed_percent":15,"roi_top_percent":30,"roi_curve_percent":6}
+```
+
+`color` uses the line color presets. `strategy` accepts `center`, `edge` and
+`shortcut`. `course` accepts `open` and `loop`. `max_speed_percent` is an integer
+from 0 to 100. `roi_top_percent` sets the top of the search area as a percentage
+of image height from 0 to 100 (default 30). `roi_curve_percent` sets the
+curvature from 0 to 50 (default 6). `POST /api/v1/slam/stop` disarms SLAM and retains the current map.

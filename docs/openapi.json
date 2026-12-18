@@ -381,8 +381,15 @@
           "v_min": { "type": "integer", "minimum": 0, "maximum": 255 },
           "v_max": { "type": "integer", "minimum": 0, "maximum": 255 },
           "roi_top_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "roi_curve_percent": { "type": "integer", "minimum": 0, "maximum": 50, "default": 6 },
           "speed_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
-          "steering_gain": { "type": "number", "minimum": 0.2, "maximum": 2.5 },
+          "traffic_signs_enabled": { "type": "boolean", "default": false },
+          "traffic_red_action": { "enum": ["stop", "slow", "resume", "ignore"], "default": "stop" },
+          "traffic_yellow_action": { "enum": ["stop", "slow", "resume", "ignore"], "default": "slow" },
+          "traffic_green_action": { "enum": ["stop", "slow", "resume", "ignore"], "default": "resume" },
+          "traffic_blue_action": { "enum": ["stop", "slow", "resume", "ignore"], "default": "ignore" },
+          "curve_boost_percent": { "type": "integer", "minimum": 0, "maximum": 100, "default": 20 },
+          "steering_gain": { "type": "number", "minimum": 0.2, "maximum": 5.0, "default": 2.5 },
           "min_area_percent": { "type": "number", "minimum": 0.05, "maximum": 5 }
         },
         "additionalProperties": false
@@ -391,6 +398,7 @@
         "type": "object",
         "required": ["line_detected", "line_count", "target_x_percent", "target_y_percent", "boundary_left_x_percent", "boundary_right_x_percent", "steering_error", "heading_error", "line_angle_degrees", "line_axis_far_x_percent", "line_axis_far_y_percent", "line_axis_near_x_percent", "line_axis_near_y_percent", "area_percent", "contour_count", "width", "height", "roi_top_percent", "fps", "frame_age_ms"],
         "properties": {
+          "traffic_sign": { "enum": ["red", "yellow", "green", "blue", null] },
           "line_detected": { "type": "boolean", "description": "True when the configured area, single-line, or double-line mode selects a target." },
           "rejection_reason": { "type": ["string", "null"], "description": "Why the current frame has no valid target; null when a target is detected." },
           "line_count": { "type": "integer", "description": "Selected color components: 0 for no target, 1 for area or single-line mode, 2 for double-line mode." },
@@ -420,6 +428,7 @@
         "properties": {
           "available": { "type": "boolean" },
           "active": { "type": "boolean" },
+          "traffic_speed_factor": { "enum": [0, 0.5, 1] },
           "state": { "type": "string", "enum": ["vision_unavailable", "waiting_camera", "updating", "no_line", "ready", "following", "paused", "line_recovering", "line_lost", "camera_lost", "error"] },
           "config": { "$ref": "#/components/schemas/LineAutonomyConfig" },
           "detection": { "$ref": "#/components/schemas/LineDetection" },
@@ -439,7 +448,7 @@
         "required": ["service", "mode", "drive", "battery", "camera", "autonomy"],
         "properties": {
           "service": { "type": "string", "const": "online" },
-          "mode": { "type": "string", "enum": ["manual", "autonomous"] },
+          "mode": { "type": "string", "enum": ["manual", "autonomous", "slam"] },
           "drive": { "$ref": "#/components/schemas/DriveStatus" },
           "battery": { "$ref": "#/components/schemas/BatteryStatus" },
           "camera": { "$ref": "#/components/schemas/CameraStatus" },

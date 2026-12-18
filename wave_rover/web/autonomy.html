@@ -22,6 +22,7 @@
           <nav class="mode-nav" aria-label="Fahrmodus">
             <a class="mode-link" href="/">Manuell</a>
             <a class="mode-link" href="/autonomy" aria-current="page">Autonom</a>
+            <a class="mode-link" href="/slam">SLAM</a>
           </nav>
           <div id="battery-readout" class="battery-readout" aria-live="polite" aria-label="Akkustand">
             <span class="battery-icon" aria-hidden="true"></span>
@@ -39,8 +40,8 @@
                 <label class="resolution-control" for="camera-resolution">
                   <select id="camera-resolution" aria-label="Auflösung des Livebilds">
                     <option value="vga">640 × 480 · VGA</option>
-                    <option value="hd">1280 × 720 · HD</option>
-                    <option value="full-hd">1920 × 1080 · Full HD</option>
+                    <option value="hd">1280 px breit</option>
+                    <option value="full-hd">1920 px breit</option>
                     <option value="5mp">2592 × 1944 · 5 MP</option>
                   </select>
                 </label>
@@ -64,7 +65,8 @@
                     <path d="M0,0 L6,3 L0,6 Z"></path>
                   </marker>
                 </defs>
-                <rect id="line-roi-overlay" x="0" y="58" width="100" height="42"></rect>
+                <path id="line-roi-overlay" d="M 0 0 H 100 V 64 Q 50 52 0 64 Z"></path>
+                <path id="line-roi-boundary" d="M 0 64 Q 50 52 100 64" vector-effect="non-scaling-stroke"></path>
                 <line id="line-center-overlay" x1="50" y1="0" x2="50" y2="100"></line>
                 <line id="line-axis-outline" x1="50" y1="70" x2="50" y2="90" hidden></line>
                 <line id="line-axis-overlay" x1="50" y1="70" x2="50" y2="90" hidden></line>
@@ -81,6 +83,10 @@
                 <ellipse id="line-roi-thumb-marker" cx="98" cy="58" rx="0.8" ry="1" vector-effect="non-scaling-stroke"></ellipse>
               </svg>
             </div>
+            <label class="range-setting line-roi-curve-control">
+              <span><span>Krümmung des Suchbereichs</span><strong id="line-roi-curve-value">6 %</strong></span>
+              <input id="line-roi-curve" type="range" min="0" max="50" step="1" value="6">
+            </label>
             <div class="mask-overlay-controls">
               <label class="mask-toggle" for="mask-overlay-enabled">
                 <input id="mask-overlay-enabled" type="checkbox" checked>
@@ -149,7 +155,7 @@
               <button id="color-pick-button" class="secondary-button" type="button">Farbe im Livebild auswählen</button>
               <div class="color-sample" aria-live="polite">
                 <canvas id="color-swatch" class="color-swatch" width="34" height="16" aria-hidden="true"></canvas>
-                <span id="color-sample-values">H 0–179 · S 0–85 · V 150–255</span>
+                <span id="color-sample-values">H 0–179 · S 0–85 · V 178–255</span>
               </div>
             </div>
             <details class="config-transfer">
@@ -182,6 +188,45 @@
             </div>
 
             <details class="advanced-settings">
+              <summary><span>Verkehrsschilder</span></summary>
+              <label><input id="traffic-signs-enabled" type="checkbox"> Auf farbige Bodenschilder reagieren</label>
+              <div class="traffic-actions">
+                <label class="field-label"><span>Rot</span>
+                  <select data-traffic-color="red">
+                    <option value="stop" selected>2 Sekunden anhalten</option>
+                    <option value="slow">Tempo halbieren</option>
+                    <option value="resume">Normales Tempo</option>
+                    <option value="ignore">Ignorieren</option>
+                  </select>
+                </label>
+                <label class="field-label"><span>Gelb</span>
+                  <select data-traffic-color="yellow">
+                    <option value="stop">2 Sekunden anhalten</option>
+                    <option value="slow" selected>Tempo halbieren</option>
+                    <option value="resume">Normales Tempo</option>
+                    <option value="ignore">Ignorieren</option>
+                  </select>
+                </label>
+                <label class="field-label"><span>Grün</span>
+                  <select data-traffic-color="green">
+                    <option value="stop">2 Sekunden anhalten</option>
+                    <option value="slow">Tempo halbieren</option>
+                    <option value="resume" selected>Normales Tempo</option>
+                    <option value="ignore">Ignorieren</option>
+                  </select>
+                </label>
+                <label class="field-label"><span>Blau</span>
+                  <select data-traffic-color="blue">
+                    <option value="stop">2 Sekunden anhalten</option>
+                    <option value="slow">Tempo halbieren</option>
+                    <option value="resume">Normales Tempo</option>
+                    <option value="ignore" selected>Ignorieren</option>
+                  </select>
+                </label>
+              </div>
+            </details>
+
+            <details class="advanced-settings">
               <summary><span>Farb- und Reglerfeineinstellung</span><small class="opencv-note">OpenCV · H 0–179 · S/V 0–255</small></summary>
               <div class="hsv-grid">
                 <div class="threshold-field">
@@ -203,23 +248,27 @@
                   </div>
                 </div>
                 <div class="threshold-field">
-                  <span>Helligkeitsbereich <small id="v-range-summary">Min 150 / Max 255</small></span>
+                  <span>Helligkeitsbereich <small id="v-range-summary">Min 178 / Max 255</small></span>
                   <div class="dual-range" data-range-key="v">
                     <div class="dual-range-rail" aria-hidden="true"></div>
                     <svg class="range-color-markers" viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true"><ellipse data-range-endpoint="min" cx="58" cy="12" rx="2.3" ry="7.5" vector-effect="non-scaling-stroke"></ellipse><ellipse data-range-endpoint="max" cx="97.5" cy="12" rx="2.3" ry="7.5" vector-effect="non-scaling-stroke"></ellipse></svg>
-                    <input id="v-min" class="range-handle range-handle-min" type="range" min="0" max="255" value="150" aria-label="Helligkeitsbereich Minimum">
+                    <input id="v-min" class="range-handle range-handle-min" type="range" min="0" max="255" value="178" aria-label="Helligkeitsbereich Minimum">
                     <input id="v-max" class="range-handle range-handle-max" type="range" min="0" max="255" value="255" aria-label="Helligkeitsbereich Maximum">
                   </div>
                 </div>
               </div>
               <label class="range-setting compact-range" for="line-gain">
-                <span><span>Lenkempfindlichkeit</span><strong id="line-gain-value">1,0</strong></span>
-                <input id="line-gain" type="range" min="0.2" max="2.5" step="0.1" value="1.0">
+                <span><span>Lenkempfindlichkeit</span><strong id="line-gain-value">2,5</strong></span>
+                <input id="line-gain" type="range" min="0.2" max="5.0" step="0.1" value="2.5">
                 <small>Höher reagiert der Rover stärker auf seitliche Abweichungen.</small>
               </label>
+              <label class="range-setting compact-range" for="curve-boost">
+                <span><span>Tempozuschlag beim Lenken</span><strong id="curve-boost-value">20 %</strong></span>
+                <input id="curve-boost" type="range" min="0" max="100" step="1" value="20">
+              </label>
               <label class="range-setting compact-range" for="line-min-area">
-                <span><span>Kleinste erkannte Fläche</span><strong id="line-area-value">0,15 %</strong></span>
-                <input id="line-min-area" type="range" min="0.05" max="5" step="0.05" value="0.15">
+                <span><span>Kleinste erkannte Fläche</span><strong id="line-area-value">0,10 %</strong></span>
+                <input id="line-min-area" type="range" min="0.05" max="5" step="0.05" value="0.10">
                 <small>Hilft kleine Farbflecken als Störungen auszufiltern.</small>
               </label>
             </details>
